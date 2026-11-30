@@ -3,7 +3,7 @@
 Predicts whether a loan applicant will default, using a machine learning model stored in Postgres and served through a FastAPI API in Docker.
 
 ## Status
-Day 9: baseline models and evaluation metrics complete. Next: preprocessing pipeline with categorical features, then tree-based models.
+Day 11: preprocessing pipeline and model comparison complete (logistic regression, random forest, gradient boosting). Next: cross-validation, hyperparameter tuning and saving the model.
 
 ## Tech stack
 Python, uv, NumPy, pandas, matplotlib, seaborn, SQLAlchemy, scikit-learn, PostgreSQL, FastAPI, Docker
@@ -12,7 +12,8 @@ Python, uv, NumPy, pandas, matplotlib, seaborn, SQLAlchemy, scikit-learn, Postgr
 - [x] Exploratory data analysis
 - [x] Load cleaned data into Postgres
 - [x] Baseline models and evaluation metrics
-- [ ] Train and compare 3 models
+- [x] Train and compare 3 models
+- [ ] Cross-validation and tuning
 - [ ] Serve the best model with FastAPI
 - [ ] Dockerize and deploy
 
@@ -47,7 +48,9 @@ Full analysis: [`notebooks/01_eda.ipynb`](notebooks/01_eda.ipynb)
 ## Results
 Full analysis: [`notebooks/02_modeling.ipynb`](notebooks/02_modeling.ipynb)
 
-Baseline models use the 12 numeric columns only, with a stratified 80/20 train/test split (204,277 training rows, 51,070 test rows, 11.6% defaults in both). Scaling is done inside a pipeline, so it learns from the training data only.
+All models use a stratified 80/20 train/test split (204,277 training rows, 51,070 test rows, 11.6% defaults in both). Scaling and encoding sit inside scikit-learn pipelines, so they learn from the training data only.
+
+### 1. Baselines (12 numeric columns)
 
 | Model | Accuracy | Precision | Recall | F1 | ROC-AUC | PR-AUC |
 |---|---|---|---|---|---|---|
@@ -57,17 +60,50 @@ Baseline models use the 12 numeric columns only, with a stratified 80/20 train/t
 | Logistic regression, threshold 0.20 | 0.818 | 0.302 | 0.431 | 0.355 | 0.747 | 0.300 |
 
 - **Accuracy is misleading here.** The dummy scores 88.4% by never predicting a default, and plain logistic regression catches only 140 of 5,931 defaults.
-- **Class weights and a lower threshold trade precision for recall.** The balanced model catches 69.9% of defaults but flags 14,972 repaid loans. Lowering the threshold of the plain model to 0.20 gives the best F1 so far (0.355): 2,556 defaults caught, 5,915 repaid loans flagged.
-- **Ranking quality is moderate and unchanged by either method.** ROC-AUC is 0.747 for both logistic models, which is consistent with the weak signals found in the EDA.
-- **The threshold was chosen on the test set**, so the 0.20 result is slightly optimistic. Later stages will choose it on a validation split or with cross-validation.
+- **Class weights and a lower threshold trade precision for recall.** The balanced model catches 69.9% of defaults but flags 14,972 repaid loans. Lowering the threshold of the plain model to 0.20 gives F1 0.355: 2,556 defaults caught, 5,915 repaid loans flagged.
+- **The threshold was chosen on the test set**, so the 0.20 result is slightly optimistic. It will be re-chosen with cross-validation.
 
 ![Confusion matrices](reports/figures/06_confusion_matrix.png)
 ![ROC curves](reports/figures/07_roc_curves.png)
 
+### 2. Preprocessing pipeline and engineered features
+A `ColumnTransformer` scales the numeric columns and one-hot encodes the 4 text columns. Two engineered features are added: loan-to-income (`LoanAmount / Income`) and annual interest cost (`LoanAmount x InterestRate / Income`). Both use only feature columns, never the target. All variants use balanced class weights.
+
+| Model (balanced weights) | ROC-AUC | PR-AUC | Precision | Recall | F1 |
+|---|---|---|---|---|---|
+| Numeric only (12 features) | 0.747 | 0.299 | 0.217 | 0.699 | 0.331 |
+| + categorical columns (16 features) | 0.753 | 0.311 | 0.220 | 0.699 | 0.334 |
+| + engineered features (18 features) | 0.762 | 0.336 | 0.228 | 0.697 | 0.344 |
+
+The gains are small but consistent: ROC-AUC rises from 0.747 to 0.762 and PR-AUC from 0.299 to 0.336.
+
+**What the logistic model uses** (odds ratio per one standard deviation, or for switching a category on):
+- Towards default: loan-to-income (1.63), interest rate (1.61), unemployed (1.16).
+- Towards repaid: age (0.55), months employed (0.71), full-time employment (0.75), home loans (0.82).
+- Every direction matches the EDA.
+
+![Logistic regression coefficients](reports/figures/08_coefficients.png)
+
+### 3. Tree models
+
+| Model (balanced weights, 18 features) | ROC-AUC | PR-AUC | Precision | Recall | F1 | Train ROC-AUC |
+|---|---|---|---|---|---|---|
+| Logistic regression | 0.762 | 0.336 | 0.228 | 0.697 | 0.344 | 0.756 |
+| Random forest | 0.755 | 0.324 | 0.258 | 0.596 | 0.360 | 0.843 |
+| Gradient boosting | 0.758 | 0.331 | 0.231 | 0.671 | 0.343 | 0.791 |
+
+- **Neither tree model beats logistic regression.** The ROC-AUC differences (0.004 to 0.007) are within the noise of a single test split, so the models are about equal.
+- **The random forest overfits** (train 0.843 against test 0.755); gradient boosting overfits a little (0.791 against 0.758); logistic regression does not.
+- **F1 at a fixed 0.5 cutoff is not a fair comparison.** The forest's higher F1 comes from flagging fewer loans, so ROC-AUC and PR-AUC are used to compare models.
+- **Feature importance agrees with the logistic model:** by permutation importance, age (0.079), annual interest cost (0.045), months employed (0.029) and interest rate (0.019) matter most; loan amount and loan term add nothing.
+- The simple logistic regression is the best candidate so far: equal ranking quality, no overfitting, fast and easy to explain.
+
+![Model comparison ROC curves](reports/figures/09_model_comparison_roc.png)
+
 ## Project structure
 ```
 data/        raw and cleaned CSV files (not committed)
-notebooks/   01_eda.ipynb (exploration), 02_modeling.ipynb (baseline models and metrics)
+notebooks/   01_eda.ipynb (exploration), 02_modeling.ipynb (models and metrics)
 reports/     saved charts
 src/         reusable code (loan_data.py: load, clean, save to and read from Postgres)
 ```
@@ -102,4 +138,5 @@ Requires [uv](https://docs.astral.sh/uv/) and Docker.
 ## Limitations
 - The dataset appears synthetic: features are almost uncorrelated and credit score is nearly uninformative. Results show the pipeline, not real lending behaviour.
 - Age, marital status and education are sensitive attributes. A real credit model would need fairness checks and legal review.
-- Baseline models ignore the four text columns so far; they are added in the next stage.
+- Model comparisons use one train/test split and untuned settings, so small differences are within noise. Cross-validation and tuning come next.
+- The 0.20 threshold in the baseline table was chosen on the test set and is slightly optimistic.
