@@ -35,3 +35,10 @@ def save_to_db(df: pd.DataFrame, table: str = "loans") -> None:
 
 def read_from_db(query: str = "SELECT * FROM loans") -> pd.DataFrame:
     return pd.read_sql(query, get_engine())
+
+
+def add_features(d: pd.DataFrame) -> pd.DataFrame:
+    d = d.copy()
+    d["LoanToIncome"] = d["LoanAmount"] / d["Income"]
+    d["AnnualInterestCost"] = d["LoanAmount"] * d["InterestRate"] / 100 / d["Income"]
+    return d
