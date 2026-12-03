@@ -3,12 +3,14 @@ name = "loan-default-prediction-api"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "fastapi>=0.165.0",
     "matplotlib>=3.11.2",
     "psycopg[binary]>=3.3.9",
     "python-dotenv>=1.2.4",
     "scikit-learn>=1.9.1",
     "seaborn>=0.13.2",
     "sqlalchemy>=2.1.9",
+    "uvicorn[standard]>=0.55.0",
 ]
 
 [dependency-groups]
