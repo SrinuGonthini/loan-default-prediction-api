@@ -1,9 +1,10 @@
 import json
 from contextlib import asynccontextmanager
 from typing import Literal
+import numpy as np
 import pandas as pd
 import joblib
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from loan_data import ROOT
 
@@ -13,13 +14,17 @@ state: dict = {}
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    state["model"] = joblib.load(MODEL_DIR / "model.joblib")
-    state["meta"] = json.loads((MODEL_DIR / "metadata.json").read_text())
+    try:
+        model = joblib.load(MODEL_DIR / "model.joblib")
+        meta = json.loads((MODEL_DIR / "metadata.json").read_text())
+        state["model"], state["meta"] = model, meta
+    except FileNotFoundError:
+        print("WARNING: model files not found. Run 'uv run python src/train.py' first.")
     yield
     state.clear()
 
 
-app = FastAPI(title="Loan-Default-Prediction-API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Loan-Default-Prediction-API", version="0.2.0", lifespan=lifespan)
 
 
 class LoanApplication(BaseModel):
@@ -70,6 +75,53 @@ class Prediction(BaseModel):
     default_probability: float
     default_predicted: bool
     threshold: float
+    trained_at: str
+    warnings: list[str] = []
+    drivers: dict[str, list[dict]]
+
+
+def get_loaded():
+    if "model" not in state or "meta" not in state:
+        raise HTTPException(
+            status_code=503,
+            detail="Model not loaded. Run 'uv run python src/train.py', then restart the API.",
+        )
+    return state["model"], state["meta"]
+
+
+def range_warnings(values: dict, ranges: dict) -> list[str]:
+    out = []
+    for col, (lo, hi) in ranges.items():
+        v = values[col]
+        if v < lo or v > hi:
+            print(
+                f"{v:g} is outside the training range ({lo:g} to {hi:g}); the prediction may be less reliable"
+            )
+    return out
+
+
+def top_drivers(model, row: pd.DataFrame, n: int = 3) -> dict:
+    ct = model.named_steps["columntransformer"]
+    lr = model.named_steps["logisticregression"]
+    X = model[:-1].transform(row)
+    if hasattr(X, "toarray"):
+        X = X.toarray()
+    names = [
+        s.replace("num__", "").replace("cat__", "") for s in ct.get_feature_names_out()
+    ]
+    contrib = X[0] * lr.coef_[0]
+    order = np.argsort(contrib)
+    up = [
+        {"feature": names[i], "effect": round(float(contrib[i]), 3)}
+        for i in order[::1][:n]
+        if contrib[i] > 0
+    ]
+    down = [
+        {"feature": names[i], "effect": round(float(contrib[i]), 3)}
+        for i in order[:n]
+        if contrib[i] < 0
+    ]
+    return {"towards_default": up, "towards_repaid": down}
 
 
 @app.get("/health")
@@ -84,11 +136,15 @@ def model_info():
 
 @app.post("/predict", response_model=Prediction)
 def predict(application: LoanApplication):
-    meta = state["meta"]
-    row = pd.DataFrame([application.model_dump()])[meta["features"]]
+    model, meta = get_loaded()
+    values = application.model_dump()
+    row = pd.DataFrame([values])[meta["features"]]
     proba = float(state["model"].predict_proba(row)[0, 1])
     return Prediction(
         default_probability=round(proba, 4),
         default_predicted=proba >= meta["threshold"],
         threshold=meta["threshold"],
+        trained_at=meta["trained_at"],
+        warnings=range_warnings(values, meta.get("feature_ranges", {})),
+        drivers=top_drivers(model, row),
     )
