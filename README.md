@@ -1,12 +1,12 @@
 # Loan Default Prediction API
 
-Predicts whether a loan applicant will default, using a machine learning model stored in Postgres and served through a FastAPI API in Docker.
+Predicts whether a loan applicant will default, using a machine learning model trained on data stored in Postgres and served through a FastAPI API (Docker packaging in progress).
 
 ## Status
-Day 12: model selection complete (cross-validation, tuning and a cross-validated decision threshold). Next: save the model with a reproducible training script, then serve it with FastAPI.
+Day 14: model training is reproducible and the FastAPI service runs locally (`/health`, `/model-info`, `/predict`). Next: verify the API against the notebook, harden inputs, add tests, then Dockerize and deploy.
 
 ## Tech stack
-Python, uv, NumPy, pandas, matplotlib, seaborn, SQLAlchemy, scikit-learn, PostgreSQL, FastAPI, Docker
+Python, uv, NumPy, pandas, matplotlib, seaborn, SQLAlchemy, scikit-learn, joblib, PostgreSQL, FastAPI, Pydantic, Docker
 
 ## Project plan
 - [x] Exploratory data analysis
@@ -14,8 +14,10 @@ Python, uv, NumPy, pandas, matplotlib, seaborn, SQLAlchemy, scikit-learn, Postgr
 - [x] Baseline models and evaluation metrics
 - [x] Train and compare 3 models
 - [x] Cross-validation and tuning
-- [ ] Reproducible training script and saved model
-- [ ] Serve the best model with FastAPI
+- [x] Reproducible training script and saved model
+- [x] FastAPI service (`/health`, `/model-info`, `/predict`)
+- [ ] Verify API predictions against the notebook
+- [ ] Input hardening, explanations and tests
 - [ ] Dockerize and deploy
 
 ## Dataset
@@ -111,7 +113,6 @@ Five-fold stratified cross-validation on the training data (the test set is not 
 - **The ranking matches the test set.** Logistic regression and gradient boosting are effectively tied, and the random forest is clearly last.
 - **Tuning did not help.** Every regularization strength gave the same logistic ROC-AUC (0.7558), and the best of 12 random gradient boosting settings scored 0.752, the same as the untuned model.
 - **The chosen model is plain logistic regression on 18 features**: tied for best, simple, fast, and its probabilities reflect real risk.
-- **Realistic expectation:** ROC-AUC of about 0.756, the cross-validated score, since the single test split was slightly easier (0.762).
 
 **Decision threshold.** Out-of-fold predictions on the training data pick the threshold with the best F1: **0.175** (F1 is 0.360 at 0.150, 0.367 at 0.175, 0.364 at 0.200, so the peak is flat). Test set result, used once:
 
@@ -130,15 +131,38 @@ Five-fold stratified cross-validation on the training data (the test set is not 
 | **Actually defaulted** | 2,851 | 3,080 |
 
 - The model flags 10,414 loans (20.4%) and catches 51.9% of all defaults. About 30% of flagged loans really default, roughly 2.5 times the 11.6% base rate, and 16.2% of repaid loans are flagged by mistake.
-- Compared with the baseline at threshold 0.20 (recall 0.431 at precision 0.302), recall is about 9 points higher at the same precision, thanks to the extra features. The honest threshold choice confirms the earlier estimate was not inflated.
 - **0.175 maximises F1**, which treats a missed default and a false alarm as equally costly. A real lender would choose the threshold from the actual cost of each.
+
+## Model training and API
+
+### Reproducible training
+`src/train.py` rebuilds the final model from Postgres with one command and saves the whole pipeline (feature engineering, scaling, encoding and logistic regression) to `models/model.joblib`, plus `models/metadata.json` (training date, scikit-learn version, threshold, expected features and metrics). Its output reproduces the notebook:
+
+| Metric | Value |
+|---|---|
+| Cross-validated ROC-AUC (training data) | 0.756 |
+| Test ROC-AUC | 0.762 |
+| Test PR-AUC | 0.337 |
+| Test precision / recall / F1 (threshold 0.175) | 0.296 / 0.519 / 0.377 |
+
+The cross-validated score (0.756) is the realistic expectation for new loans; the test set came out slightly easier.
+
+### API
+| Endpoint | Purpose |
+|---|---|
+| `GET /health` | Service status and whether the model is loaded |
+| `GET /model-info` | Contents of `metadata.json` (threshold, features, metrics, training date) |
+| `POST /predict` | Default probability and decision for one loan application |
+
+`/predict` takes the 16 raw fields. Numeric fields have range checks (for example age 18 to 100, income above 0) and categorical fields accept only the values seen in training; invalid requests return `422` with the field name and never reach the model. The response contains `default_probability`, `default_predicted` (probability at or above the 0.175 threshold) and the `threshold` used. Interactive documentation is generated at `/docs`.
 
 ## Project structure
 ```
 data/        raw and cleaned CSV files (not committed)
+models/      saved model and metadata (not committed)
 notebooks/   01_eda.ipynb (exploration), 02_modeling.ipynb (models, tuning and metrics)
 reports/     saved charts
-src/         reusable code (loan_data.py: load, clean, save to and read from Postgres)
+src/         loan_data.py (load, clean, features, Postgres), train.py (training), api.py (FastAPI service)
 ```
 
 ## How to run
@@ -166,10 +190,24 @@ Requires [uv](https://docs.astral.sh/uv/) and Docker.
    uv run python src/loan_data.py
    ```
 5. Open `notebooks/01_eda.ipynb` and run all cells. This also loads the data into the `loans` table in Postgres.
-6. Open `notebooks/02_modeling.ipynb` and run all cells. It reads the data back from Postgres. The cross-validation and tuning cells take several minutes.
+6. Train and save the model (reads from Postgres, or use `--csv` to read the CSV instead):
+   ```
+   uv run python src/train.py
+   ```
+7. Start the API and open http://127.0.0.1:8000/docs:
+   ```
+   uv run uvicorn api:app --app-dir src
+   ```
+8. Optional: open `notebooks/02_modeling.ipynb` and run all cells to reproduce the model comparison. The cross-validation and tuning cells take several minutes.
+
+Example request:
+```
+curl -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json" -d '{"Age":30,"Income":50000,"LoanAmount":120000,"CreditScore":600,"MonthsEmployed":12,"NumCreditLines":3,"InterestRate":18.0,"LoanTerm":36,"DTIRatio":0.5,"HasMortgage":0,"HasDependents":0,"HasCoSigner":0,"EmploymentType":"Unemployed","Education":"High School","LoanPurpose":"Business","MaritalStatus":"Single"}'
+```
 
 ## Limitations
 - The dataset appears synthetic: features are almost uncorrelated and credit score is nearly uninformative. Results show the pipeline, not real lending behaviour.
 - Age, marital status and education are sensitive attributes. A real credit model would need fairness checks and legal review.
 - The test set was also used to compare models before cross-validation was added, so it is not perfectly untouched. The cross-validated scores are the more reliable estimate.
 - The threshold maximises F1; a real lender would set it from the cost of a missed default against a false alarm.
+- The API has no automated tests or authentication yet, and inputs outside the training range are extrapolated without a warning.
