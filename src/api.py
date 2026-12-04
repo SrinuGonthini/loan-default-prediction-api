@@ -113,7 +113,7 @@ def top_drivers(model, row: pd.DataFrame, n: int = 3) -> dict:
     order = np.argsort(contrib)
     up = [
         {"feature": names[i], "effect": round(float(contrib[i]), 3)}
-        for i in order[::1][:n]
+        for i in order[::-1][:n]
         if contrib[i] > 0
     ]
     down = [
