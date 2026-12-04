@@ -94,8 +94,8 @@ def range_warnings(values: dict, ranges: dict) -> list[str]:
     for col, (lo, hi) in ranges.items():
         v = values[col]
         if v < lo or v > hi:
-            print(
-                f"{v:g} is outside the training range ({lo:g} to {hi:g}); the prediction may be less reliable"
+            out.append(
+                f"Age {v:g} is outside the training range ({lo:g} to {hi:g}); the prediction may be less reliable"
             )
     return out
 
