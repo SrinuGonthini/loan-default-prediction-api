@@ -95,7 +95,9 @@ def main(use_csv: bool = False) -> None:
         "sklearn_version": sklearn.__version__,
         "threshold": best_t,
         "features": RAW_FEATURES,
-        "features_range": {c: [float(X_train[c].min()), float(X_train[c].max())] for c in RAW_NUMERIC},
+        "feature_ranges": {
+            c: [float(X_train[c].min()), float(X_train[c].max())] for c in RAW_NUMERIC
+        },
         "n_train": int(len(X_train)),
         "metrics": metrics,
     }
