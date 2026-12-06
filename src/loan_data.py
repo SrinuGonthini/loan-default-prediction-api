@@ -1,12 +1,55 @@
 import os
+import json
 from pathlib import Path
 
 import pandas as pd
 from dotenv import load_dotenv
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 
 ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env")
+
+CREATE_PREDICTIONS = """
+CREATE TABLE IF NOT EXISTS predictions (
+    id SERIAL PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    request JSONB NOT NULL,
+    probability DOUBLE PRECISION NOT NULL,
+    predicted BOOLEAN NOT NULL,
+    threshold DOUBLE PRECISION NOT NULL,
+    model_trained_at TEXT NOT NULL,
+    warnings JSONB NOT NULL DEFAULT '[]'
+)
+"""
+
+
+def init_prediction_table() -> None:
+    with get_engine().begin() as conn:
+        conn.execute(text(CREATE_PREDICTIONS))
+
+
+def log_prediction(
+    request: dict,
+    probability: float,
+    predicted: bool,
+    threshold: float,
+    model_trained_at: str,
+    warnings: list[str],
+) -> None:
+    with get_engine().begin() as conn:
+        conn.execute(
+            text("""INSERT INTO predictions
+            (request, probability, predicted, threshold, model_trained_at, warnings)
+            VALUES(CAST(:request AS JSONB), :probability, :predicted, :threshold, :trained_at, CAST(:warnings AS JSONB))"""),
+            {
+                "request": json.dumps(request),
+                "probability": probability,
+                "predicted": predicted,
+                "threshold": threshold,
+                "trained_at": model_trained_at,
+                "warnings": json.dumps(warnings),
+            },
+        )
 
 
 def load_loans() -> pd.DataFrame:

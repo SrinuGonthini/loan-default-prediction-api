@@ -1,4 +1,6 @@
 import json
+import logging
+import sklearn
 from contextlib import asynccontextmanager
 from typing import Literal
 import numpy as np
@@ -6,10 +8,15 @@ import pandas as pd
 import joblib
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
-from loan_data import ROOT
+from loan_data import ROOT, init_prediction_table, log_prediction
 
 MODEL_DIR = ROOT / "models"
 state: dict = {}
+
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
+)
+logger = logging.getLogger("loan_api")
 
 
 @asynccontextmanager
@@ -18,8 +25,20 @@ async def lifespan(app: FastAPI):
         model = joblib.load(MODEL_DIR / "model.joblib")
         meta = json.loads((MODEL_DIR / "metadata.json").read_text())
         state["model"], state["meta"] = model, meta
+        if meta.get("sklearn_version") != sklearn.__version__:
+            logger.warning(
+                "Model train with scikit_learn %s but %s is installed",
+                meta.get("sklearn_version"),
+                sklearn.__version__,
+            )
     except FileNotFoundError:
         print("WARNING: model files not found. Run 'uv run python src/train.py' first.")
+    try:
+        init_prediction_table()
+        state["db_ok"] = True
+    except Exception:
+        logger.exception("Could not reach postgre; predictions will not be stored")
+        state["db_ok"] = False
     yield
     state.clear()
 
@@ -140,11 +159,19 @@ def predict(application: LoanApplication):
     values = application.model_dump()
     row = pd.DataFrame([values])[meta["features"]]
     proba = float(state["model"].predict_proba(row)[0, 1])
+    predicted = bool(proba >= meta["threshold"])
+    warns = range_warnings(values, meta.get("feature_ranges", {}))
+    logger.info("predict_probability=%.4f predicted=%s warnings=%d", proba, predicted, len(warns)),
+    if state.get("db_ok"):
+        try:
+            log_prediction(values, round(proba, 4), predicted, meta["threshold"], meta["trained_at"], warns)
+        except Exception:
+            logger.exception("Could not store Prediction")
     return Prediction(
         default_probability=round(proba, 4),
-        default_predicted=proba >= meta["threshold"],
+        default_predicted=predicted,
         threshold=meta["threshold"],
         trained_at=meta["trained_at"],
-        warnings=range_warnings(values, meta.get("feature_ranges", {})),
+        warnings=warns,
         drivers=top_drivers(model, row),
     )
