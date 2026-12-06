@@ -1,12 +1,12 @@
 # Loan Default Prediction API
 
-Predicts whether a loan applicant will default, using a machine learning model trained on data stored in Postgres and served through a FastAPI API (Docker packaging in progress).
+Predicts whether a loan applicant will default, using a machine learning model trained on data stored in Postgres and served through a FastAPI API that explains each prediction. Docker packaging is in progress.
 
 ## Status
-Day 14: model training is reproducible and the FastAPI service runs locally (`/health`, `/model-info`, `/predict`). Next: verify the API against the notebook, harden inputs, add tests, then Dockerize and deploy.
+Day 17: the API is hardened (input validation, out-of-range warnings, clear errors, per-prediction explanations), covered by automated tests, and logs every prediction to Postgres. Next: Docker, docker-compose and deployment.
 
 ## Tech stack
-Python, uv, NumPy, pandas, matplotlib, seaborn, SQLAlchemy, scikit-learn, joblib, PostgreSQL, FastAPI, Pydantic, Docker
+Python, uv, NumPy, pandas, matplotlib, seaborn, SQLAlchemy, scikit-learn, joblib, PostgreSQL, FastAPI, Pydantic, pytest, Docker
 
 ## Project plan
 - [x] Exploratory data analysis
@@ -16,9 +16,11 @@ Python, uv, NumPy, pandas, matplotlib, seaborn, SQLAlchemy, scikit-learn, joblib
 - [x] Cross-validation and tuning
 - [x] Reproducible training script and saved model
 - [x] FastAPI service (`/health`, `/model-info`, `/predict`)
+- [x] Input hardening, prediction explanations and automated tests
+- [x] Logging and prediction storage in Postgres
 - [ ] Verify API predictions against the notebook
-- [ ] Input hardening, explanations and tests
-- [ ] Dockerize and deploy
+- [ ] Dockerize (Dockerfile, docker-compose)
+- [ ] Deploy
 
 ## Dataset
 255,347 loans with 16 features, the target `Default` (1 = defaulted, 0 = repaid) and a loan ID. There are no missing values and no duplicate rows.
@@ -136,7 +138,7 @@ Five-fold stratified cross-validation on the training data (the test set is not 
 ## Model training and API
 
 ### Reproducible training
-`src/train.py` rebuilds the final model from Postgres with one command and saves the whole pipeline (feature engineering, scaling, encoding and logistic regression) to `models/model.joblib`, plus `models/metadata.json` (training date, scikit-learn version, threshold, expected features and metrics). Its output reproduces the notebook:
+`src/train.py` rebuilds the final model from Postgres with one command and saves the whole pipeline (feature engineering, scaling, encoding and logistic regression) to `models/model.joblib`, plus `models/metadata.json` (training date, scikit-learn version, threshold, expected features, training ranges and metrics). Its output reproduces the notebook:
 
 | Metric | Value |
 |---|---|
@@ -150,19 +152,45 @@ The cross-validated score (0.756) is the realistic expectation for new loans; th
 ### API
 | Endpoint | Purpose |
 |---|---|
-| `GET /health` | Service status and whether the model is loaded |
+| `GET /health` | Service status, whether the model is loaded and whether Postgres is connected |
 | `GET /model-info` | Contents of `metadata.json` (threshold, features, metrics, training date) |
-| `POST /predict` | Default probability and decision for one loan application |
+| `POST /predict` | Default probability, decision and explanation for one loan application |
 
-`/predict` takes the 16 raw fields. Numeric fields have range checks (for example age 18 to 100, income above 0) and categorical fields accept only the values seen in training; invalid requests return `422` with the field name and never reach the model. The response contains `default_probability`, `default_predicted` (probability at or above the 0.175 threshold) and the `threshold` used. Interactive documentation is generated at `/docs`.
+**Input validation.** `/predict` takes the 16 raw fields. Numeric fields have range checks (for example age 18 to 100, income above 0) and categorical fields accept only the values seen in training. Invalid requests return `422` naming the field and never reach the model.
+
+**Response fields of `/predict`:**
+
+| Field | Meaning |
+|---|---|
+| `default_probability` | Predicted probability of default |
+| `default_predicted` | `true` when the probability is at or above the threshold (0.175) |
+| `threshold` | The threshold used |
+| `trained_at` | When the loaded model was trained |
+| `warnings` | One message for each numeric input outside the training range; the model still answers, but the result may be less reliable |
+| `drivers` | The top factors pushing this applicant towards default and towards repaid |
+
+**Explanations (`drivers`).** For logistic regression, each feature's contribution is its weight multiplied by the applicant's (scaled) value, so the contributions plus the intercept reproduce the model's score exactly. Numeric effects are relative to the average applicant; for categories the effect is the selected category's weight. The drivers describe the model, not cause and effect.
+
+**Errors.** If the model files are missing, the service still starts, `/health` reports `model_loaded: false`, and `/predict` returns `503` with instructions.
+
+**Logging and storage.** The API logs each prediction and stores the request and result in a `predictions` table in Postgres (created automatically). Storing is optional: if Postgres is unreachable, predictions are still returned and the error is logged. The connection is checked at startup, so restart the API after bringing the database up.
+
+Interactive documentation is generated at `/docs`.
+
+### Tests
+```
+uv run pytest -v
+```
+The tests cover feature engineering, the range warnings, `/health`, `/model-info`, valid predictions (including a sanity check that a riskier applicant scores higher), invalid and missing inputs (`422`), out-of-range inputs (warning, still answers), a missing model (`503`), and that a failure to store a prediction does not break the response. The tests never write to the real database. Train the model first, because the API tests load `models/model.joblib`.
 
 ## Project structure
 ```
 data/        raw and cleaned CSV files (not committed)
 models/      saved model and metadata (not committed)
-notebooks/   01_eda.ipynb (exploration), 02_modeling.ipynb (models, tuning and metrics)
+notebooks/   01_eda.ipynb (exploration), 02_modeling.ipynb (models, tuning, metrics, saved-model check)
 reports/     saved charts
 src/         loan_data.py (load, clean, features, Postgres), train.py (training), api.py (FastAPI service)
+tests/       test_units.py, test_api.py
 ```
 
 ## How to run
@@ -198,7 +226,11 @@ Requires [uv](https://docs.astral.sh/uv/) and Docker.
    ```
    uv run uvicorn api:app --app-dir src
    ```
-8. Optional: open `notebooks/02_modeling.ipynb` and run all cells to reproduce the model comparison. The cross-validation and tuning cells take several minutes.
+8. Run the tests:
+   ```
+   uv run pytest -v
+   ```
+9. Optional: open `notebooks/02_modeling.ipynb` and run all cells to reproduce the model comparison. The cross-validation and tuning cells take several minutes.
 
 Example request:
 ```
@@ -207,7 +239,8 @@ curl -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json" -
 
 ## Limitations
 - The dataset appears synthetic: features are almost uncorrelated and credit score is nearly uninformative. Results show the pipeline, not real lending behaviour.
-- Age, marital status and education are sensitive attributes. A real credit model would need fairness checks and legal review.
+- Age, marital status and education are sensitive attributes, and age is the model's strongest feature, so it often appears as a driver. A real credit model would need fairness checks and legal review, and age could not be given as a reason for a decision.
 - The test set was also used to compare models before cross-validation was added, so it is not perfectly untouched. The cross-validated scores are the more reliable estimate.
 - The threshold maximises F1; a real lender would set it from the cost of a missed default against a false alarm.
-- The API has no automated tests or authentication yet, and inputs outside the training range are extrapolated without a warning.
+- The drivers explain a linear model. Overlapping features (for example loan-to-income and annual interest cost) share credit between them, and values outside the training range are extrapolated (with a warning).
+- Stored requests are personal data in a real system and would need consent, a retention period and access control. The API has no authentication yet.

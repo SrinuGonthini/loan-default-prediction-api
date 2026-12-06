@@ -26,7 +26,7 @@ VALID = {
 @pytest.fixture(scope="module")
 def client():
     mp = pytest.MonkeyPatch()
-    mp.setattr("api.init_prediction_table",lambda:None)
+    mp.setattr("api.init_prediction_table", lambda: None)
     mp.setattr("api.log_prediction", lambda *a, **k: None)
     with TestClient(app) as c:
         yield c
@@ -100,8 +100,10 @@ def test_predict_without_model_returns_503(monkeypatch):
     response = TestClient(app).post("/predict", json=VALID)
     assert response.status_code == 503
 
+
 def test_prediction_still_works_if_storing_fails(client, monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("database dowm")
-    monkeypatch.setattr("api.log_prediction",boom)
+
+    monkeypatch.setattr("api.log_prediction", boom)
     assert client.post("/predict", json=VALID).status_code == 200
