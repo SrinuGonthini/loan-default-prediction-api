@@ -125,9 +125,7 @@ def top_drivers(model, row: pd.DataFrame, n: int = 3) -> dict:
     X = model[:-1].transform(row)
     if hasattr(X, "toarray"):
         X = X.toarray()
-    names = [
-        s.replace("num__", "").replace("cat__", "") for s in ct.get_feature_names_out()
-    ]
+    names = [s.split("__", 1)[-1] for s in ct.get_feature_names_out()]
     contrib = X[0] * lr.coef_[0]
     order = np.argsort(contrib)
     up = [

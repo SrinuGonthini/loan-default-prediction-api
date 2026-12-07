@@ -7,7 +7,9 @@ wheels/
 *.egg-info
 
 data/
-models/
+models/*
+!models/model.joblib
+!models/metadata.json
 
 # Virtual environments
 .venv
