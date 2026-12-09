@@ -1,12 +1,12 @@
 # Loan Default Prediction API
 
-Predicts whether a loan applicant will default, using a machine learning model trained on data stored in Postgres and served through a FastAPI API that explains each prediction. Docker packaging is in progress.
+Predicts whether a loan applicant will default, using a machine learning model trained on data stored in Postgres and served through a FastAPI API that explains each prediction. The service runs in Docker, alone or together with Postgres through docker-compose.
 
 ## Status
-Day 17: the API is hardened (input validation, out-of-range warnings, clear errors, per-prediction explanations), covered by automated tests, and logs every prediction to Postgres. Next: Docker, docker-compose and deployment.
+Day 19: the API is containerized (Dockerfile) and runs with Postgres through docker-compose. Next: deploy it and add a live demo link.
 
 ## Tech stack
-Python, uv, NumPy, pandas, matplotlib, seaborn, SQLAlchemy, scikit-learn, joblib, PostgreSQL, FastAPI, Pydantic, pytest, Docker
+Python, uv, NumPy, pandas, matplotlib, seaborn, SQLAlchemy, scikit-learn, joblib, PostgreSQL, FastAPI, Pydantic, pytest, Docker, Docker Compose
 
 ## Project plan
 - [x] Exploratory data analysis
@@ -18,9 +18,9 @@ Python, uv, NumPy, pandas, matplotlib, seaborn, SQLAlchemy, scikit-learn, joblib
 - [x] FastAPI service (`/health`, `/model-info`, `/predict`)
 - [x] Input hardening, prediction explanations and automated tests
 - [x] Logging and prediction storage in Postgres
-- [ ] Verify API predictions against the notebook
-- [ ] Dockerize (Dockerfile, docker-compose)
-- [ ] Deploy
+- [x] Verify API predictions against the notebook
+- [x] Dockerize (Dockerfile, docker-compose)
+- [ ] Deploy and add a live demo link
 
 ## Dataset
 255,347 loans with 16 features, the target `Default` (1 = defaulted, 0 = repaid) and a loan ID. There are no missing values and no duplicate rows.
@@ -156,6 +156,8 @@ The cross-validated score (0.756) is the realistic expectation for new loans; th
 | `GET /model-info` | Contents of `metadata.json` (threshold, features, metrics, training date) |
 | `POST /predict` | Default probability, decision and explanation for one loan application |
 
+The API's probability for a test row matches the notebook's, so the service applies the same preprocessing and model.
+
 **Input validation.** `/predict` takes the 16 raw fields. Numeric fields have range checks (for example age 18 to 100, income above 0) and categorical fields accept only the values seen in training. Invalid requests return `422` naming the field and never reach the model.
 
 **Response fields of `/predict`:**
@@ -173,7 +175,7 @@ The cross-validated score (0.756) is the realistic expectation for new loans; th
 
 **Errors.** If the model files are missing, the service still starts, `/health` reports `model_loaded: false`, and `/predict` returns `503` with instructions.
 
-**Logging and storage.** The API logs each prediction and stores the request and result in a `predictions` table in Postgres (created automatically). Storing is optional: if Postgres is unreachable, predictions are still returned and the error is logged. The connection is checked at startup, so restart the API after bringing the database up.
+**Logging and storage.** The API logs each prediction and stores the request and result in a `predictions` table in Postgres (created automatically). Storing is optional: if Postgres is unreachable or not configured, predictions are still returned and the reason is logged. The connection is checked at startup, so restart the API after bringing the database up.
 
 Interactive documentation is generated at `/docs`.
 
@@ -181,26 +183,54 @@ Interactive documentation is generated at `/docs`.
 ```
 uv run pytest -v
 ```
-The tests cover feature engineering, the range warnings, `/health`, `/model-info`, valid predictions (including a sanity check that a riskier applicant scores higher), invalid and missing inputs (`422`), out-of-range inputs (warning, still answers), a missing model (`503`), and that a failure to store a prediction does not break the response. The tests never write to the real database. Train the model first, because the API tests load `models/model.joblib`.
+The tests cover feature engineering, the range warnings, `/health`, `/model-info`, valid predictions (including a sanity check that a riskier applicant scores higher), invalid and missing inputs (`422`), out-of-range inputs (warning, still answers), a missing model (`503`), and that a failure to store a prediction does not break the response. The tests never write to the real database. Train the model first (or use the committed model files), because the API tests load `models/model.joblib`.
+
+## Docker
+The API is packaged as a container image, and docker-compose starts it together with Postgres.
+
+**Image (`Dockerfile`).** Based on a slim Python image. Dependencies are installed from `uv.lock` (exact versions, no dev tools) in their own layer, so editing the code does not reinstall libraries. The trained model files are copied into the image, the API runs as a non-root user, and it listens on `$PORT` (default 8000). `.dockerignore` keeps `.env`, data, notebooks and tests out of the image.
+
+**Option 1: the API alone** (works without a database; predictions are returned but not stored):
+```
+docker build -t loan-api .
+docker run --rm -p 8000:8000 loan-api
+```
+
+**Option 2: API and Postgres with docker-compose:**
+```
+docker compose up --build -d     # start both services
+docker compose ps                # both should become healthy
+docker compose logs -f api       # follow the API logs
+docker compose down              # stop (the data is kept in the volume)
+```
+- Inside the compose network the API reaches the database at the host name `db`, so no `localhost` settings are needed.
+- Database settings come from your `.env` file; the password is never written into `compose.yaml`.
+- The Postgres data lives in the `loan-data` Docker volume, so the `loans` and `predictions` tables survive `docker compose down`. Create the volume once with `docker volume create loan-data` if it does not exist, and stop any separate `loan-db` container first.
+- The API starts only after Postgres is healthy. Open http://127.0.0.1:8000/docs.
+
+The model files in `models/` are committed so the image and any deployment contain the model. After retraining with `train.py`, rebuild the image.
 
 ## Project structure
 ```
-data/        raw and cleaned CSV files (not committed)
-models/      saved model and metadata (not committed)
-notebooks/   01_eda.ipynb (exploration), 02_modeling.ipynb (models, tuning, metrics, saved-model check)
-reports/     saved charts
-src/         loan_data.py (load, clean, features, Postgres), train.py (training), api.py (FastAPI service)
-tests/       test_units.py, test_api.py
+data/            raw and cleaned CSV files (not committed)
+models/          model.joblib and metadata.json (committed so the Docker image includes the model)
+notebooks/       01_eda.ipynb (exploration), 02_modeling.ipynb (models, tuning, metrics, saved-model check)
+reports/         saved charts
+src/             loan_data.py (load, clean, features, Postgres), train.py (training), api.py (FastAPI service)
+tests/           test_units.py, test_api.py
+Dockerfile       container image for the API
+compose.yaml     API and Postgres services
+.dockerignore    files kept out of the image
 ```
 
-## How to run
+## How to run locally
 Requires [uv](https://docs.astral.sh/uv/) and Docker.
 
 1. Install dependencies:
    ```
    uv sync
    ```
-2. Start Postgres (use your own password):
+2. Start Postgres (use your own password), or use docker-compose as described above:
    ```
    docker run --name loan-db -e POSTGRES_PASSWORD=your_password -e POSTGRES_DB=loans -p 5432:5432 -v loan-data:/var/lib/postgresql/data -d postgres:16
    ```
@@ -218,7 +248,7 @@ Requires [uv](https://docs.astral.sh/uv/) and Docker.
    uv run python src/loan_data.py
    ```
 5. Open `notebooks/01_eda.ipynb` and run all cells. This also loads the data into the `loans` table in Postgres.
-6. Train and save the model (reads from Postgres, or use `--csv` to read the CSV instead):
+6. Optional, because the trained model is committed: retrain and save the model (reads from Postgres, or use `--csv` to read the CSV instead):
    ```
    uv run python src/train.py
    ```
@@ -244,3 +274,4 @@ curl -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json" -
 - The threshold maximises F1; a real lender would set it from the cost of a missed default against a false alarm.
 - The drivers explain a linear model. Overlapping features (for example loan-to-income and annual interest cost) share credit between them, and values outside the training range are extrapolated (with a warning).
 - Stored requests are personal data in a real system and would need consent, a retention period and access control. The API has no authentication yet.
+- The model is committed to the repository because it is tiny; larger models would need artifact storage.
