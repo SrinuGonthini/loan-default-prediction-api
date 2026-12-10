@@ -3,7 +3,42 @@
 Predicts whether a loan applicant will default, using a machine learning model trained on data stored in Postgres and served through a FastAPI API that explains each prediction. The service runs in Docker, alone or together with Postgres through docker-compose.
 
 ## Status
-Day 19: the API is containerized (Dockerfile) and runs with Postgres through docker-compose. Next: deploy it and add a live demo link.
+Day 20: Project 1 is feature-complete (data, model, API, tests, Docker). The live demo and demo video links below are placeholders until the service is deployed and the video is published.
+
+## At a glance
+| | |
+|---|---|
+| Data | 255,347 loans, 16 features, 11.6% defaults |
+| Key finding | A model with 88.4% accuracy caught only 2.4% of defaults, so models are judged on precision, recall, F1, ROC-AUC and PR-AUC |
+| Chosen model | Logistic regression on 18 features (tied with gradient boosting, simpler, no overfitting) |
+| Test result (threshold 0.175, chosen by cross-validation) | ROC-AUC 0.762, recall 0.519, precision 0.296, F1 0.377 |
+| Service | FastAPI with input validation, out-of-range warnings, per-prediction explanations, tests, Docker |
+
+## Live demo
+| | Link |
+|---|---|
+| Live API docs (Swagger) | [https://loan-default-prediction-api-p0kg.onrender.com/docs](https://loan-default-prediction-api-p0kg.onrender.com/docs) |
+
+On a free hosting tier the service may sleep after a period without traffic, so the first request can take about a minute.
+
+![API endpoints](reports/screenshots/01_docs_endpoints.png)
+![Prediction with explanation](reports/screenshots/02_predict_response.png)
+
+## Architecture
+```mermaid
+flowchart TD
+    CSV[(loans.csv)] -->|load| PG[(Postgres: loans)]
+    PG -->|read| TR[train.py: cross-validation and threshold]
+    TR --> M[model.joblib and metadata.json]
+    M --> API[FastAPI: /health /model-info /predict]
+    C[Client] -->|JSON| API
+    API -->|probability, decision, drivers| C
+    API -.->|optional log| PRED[(Postgres: predictions)]
+    subgraph Docker Compose
+        API
+        PRED
+    end
+```
 
 ## Tech stack
 Python, uv, NumPy, pandas, matplotlib, seaborn, SQLAlchemy, scikit-learn, joblib, PostgreSQL, FastAPI, Pydantic, pytest, Docker, Docker Compose
@@ -20,7 +55,7 @@ Python, uv, NumPy, pandas, matplotlib, seaborn, SQLAlchemy, scikit-learn, joblib
 - [x] Logging and prediction storage in Postgres
 - [x] Verify API predictions against the notebook
 - [x] Dockerize (Dockerfile, docker-compose)
-- [ ] Deploy and add a live demo link
+- [ ] Deploy and add demo video link
 
 ## Dataset
 255,347 loans with 16 features, the target `Default` (1 = defaulted, 0 = repaid) and a loan ID. There are no missing values and no duplicate rows.
@@ -156,7 +191,7 @@ The cross-validated score (0.756) is the realistic expectation for new loans; th
 | `GET /model-info` | Contents of `metadata.json` (threshold, features, metrics, training date) |
 | `POST /predict` | Default probability, decision and explanation for one loan application |
 
-The API's probability for a test row matches the notebook's, so the service applies the same preprocessing and model.
+The API's probability for a test row matches the notebook's (0.0301 for the first test row), so the service applies the same preprocessing and model.
 
 **Input validation.** `/predict` takes the 16 raw fields. Numeric fields have range checks (for example age 18 to 100, income above 0) and categorical fields accept only the values seen in training. Invalid requests return `422` naming the field and never reach the model.
 
@@ -183,7 +218,7 @@ Interactive documentation is generated at `/docs`.
 ```
 uv run pytest -v
 ```
-The tests cover feature engineering, the range warnings, `/health`, `/model-info`, valid predictions (including a sanity check that a riskier applicant scores higher), invalid and missing inputs (`422`), out-of-range inputs (warning, still answers), a missing model (`503`), and that a failure to store a prediction does not break the response. The tests never write to the real database. Train the model first (or use the committed model files), because the API tests load `models/model.joblib`.
+The tests cover feature engineering, the range warnings, `/health`, `/model-info`, valid predictions (including a sanity check that a riskier applicant scores higher), invalid and missing inputs (`422`), out-of-range inputs (warning, still answers), clean driver names, a missing model (`503`), and that a failure to store a prediction does not break the response. The tests never write to the real database. Train the model first (or use the committed model files), because the API tests load `models/model.joblib`.
 
 ## Docker
 The API is packaged as a container image, and docker-compose starts it together with Postgres.
@@ -215,7 +250,7 @@ The model files in `models/` are committed so the image and any deployment conta
 data/            raw and cleaned CSV files (not committed)
 models/          model.joblib and metadata.json (committed so the Docker image includes the model)
 notebooks/       01_eda.ipynb (exploration), 02_modeling.ipynb (models, tuning, metrics, saved-model check)
-reports/         saved charts
+reports/         saved charts (figures/) and demo screenshots (screenshots/)
 src/             loan_data.py (load, clean, features, Postgres), train.py (training), api.py (FastAPI service)
 tests/           test_units.py, test_api.py
 Dockerfile       container image for the API
@@ -275,3 +310,4 @@ curl -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json" -
 - The drivers explain a linear model. Overlapping features (for example loan-to-income and annual interest cost) share credit between them, and values outside the training range are extrapolated (with a warning).
 - Stored requests are personal data in a real system and would need consent, a retention period and access control. The API has no authentication yet.
 - The model is committed to the repository because it is tiny; larger models would need artifact storage.
+- Probability calibration has not been checked.
