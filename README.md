@@ -56,7 +56,7 @@ Python, uv, NumPy, pandas, matplotlib, seaborn, SQLAlchemy, scikit-learn, joblib
 - [x] Logging and prediction storage in Postgres
 - [x] Verify API predictions against the notebook
 - [x] Dockerize (Dockerfile, docker-compose)
-- [ ] Deploy and add demo video link
+- [x] Deploy and add demo video link
 
 ## Dataset
 255,347 loans with 16 features, the target `Default` (1 = defaulted, 0 = repaid) and a loan ID. There are no missing values and no duplicate rows.
