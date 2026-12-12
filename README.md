@@ -3,7 +3,7 @@
 Predicts whether a loan applicant will default, using a machine learning model trained on data stored in Postgres and served through a FastAPI API that explains each prediction. The service runs in Docker, alone or together with Postgres through docker-compose.
 
 ## Status
-Day 20: Project 1 is feature-complete (data, model, API, tests, Docker). The live demo and demo video links below are placeholders until the service is deployed and the video is published.
+Complete (v1.0). The model, tested API and Docker setup are finished; see the Live demo section for the running service and the demo video.
 
 ## At a glance
 | | |
