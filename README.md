@@ -3,7 +3,7 @@
 Predicts whether a loan applicant will default, using a machine learning model trained on data stored in Postgres and served through a FastAPI API that explains each prediction. The service runs in Docker, alone or together with Postgres through docker-compose.
 
 ## Status
-Complete (v1.0). The model, tested API and Docker setup are finished; see the Live demo section for the running service and the demo video.
+Complete (v2.0). The model, tested API and Docker setup are finished; see the Live demo section for the running service and the demo video.
 
 ## At a glance
 | | |
@@ -18,6 +18,7 @@ Complete (v1.0). The model, tested API and Docker setup are finished; see the Li
 | | Link |
 |---|---|
 | Live API docs (Swagger) | [https://loan-default-prediction-api-p0kg.onrender.com/docs](https://loan-default-prediction-api-p0kg.onrender.com/docs) |
+| Live Demo Video | [https://drive.google.com/file/d/1312PHMQK3aYNvotzufPQk2CxSn24lL0q/view?usp=sharing](https://drive.google.com/file/d/1312PHMQK3aYNvotzufPQk2CxSn24lL0q/view?usp=sharing) |
 
 On a free hosting tier the service may sleep after a period without traffic, so the first request can take about a minute.
 
